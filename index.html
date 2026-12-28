@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -11,7 +12,8 @@
       padding: 0;
     }
 
-    html, body {
+    html,
+    body {
       width: 100%;
       height: 100%;
       overflow: hidden;
@@ -36,6 +38,7 @@
     }
   </style>
 </head>
+
 <body>
   <canvas id="gameCanvas" width="960" height="540"></canvas>
 
@@ -68,9 +71,9 @@
 
     function createStrips() {
       return [
-        { id: 1, x: 240, y: 230, length: 130, temp: CONFIG.ambientTemp, targetTemp: 62 },
-        { id: 2, x: 480, y: 230, length: 130, temp: CONFIG.ambientTemp, targetTemp: 74 },
-        { id: 3, x: 720, y: 230, length: 130, temp: CONFIG.ambientTemp, targetTemp: 68 }
+        { id: 1, x: 240, y: 230, length: 130, temp: CONFIG.ambientTemp, targetTemp: 62, holdTimer: 0, latched: false },
+        { id: 2, x: 480, y: 230, length: 130, temp: CONFIG.ambientTemp, targetTemp: 74, holdTimer: 0, latched: false },
+        { id: 3, x: 720, y: 230, length: 130, temp: CONFIG.ambientTemp, targetTemp: 68, holdTimer: 0, latched: false }
       ];
     }
 
@@ -281,6 +284,19 @@
           strip.temp -= CONFIG.coolRate * dt;
         }
         strip.temp = Math.max(CONFIG.ambientTemp, Math.min(CONFIG.stripMaxTemp, strip.temp));
+
+        // Latch trips when held within ±tolerance for 0.6 s with the heater off
+        const withinTolerance = Math.abs(strip.temp - strip.targetTemp) <= CONFIG.latchTolerance;
+        if (withinTolerance && !state.carriage.heating) {
+          strip.holdTimer += dt;
+          if (strip.holdTimer >= CONFIG.latchHoldTime) {
+            strip.latched = true;
+            strip.holdTimer = CONFIG.latchHoldTime;
+            strip.temp = strip.targetTemp;
+          }
+        } else {
+          strip.holdTimer = 0;
+        }
       }
     }
 
@@ -297,6 +313,42 @@
       const y0 = strip.y;
       const yEnd = y0 + strip.length;
       const xEnd = x0 + deflection;
+
+      // Target ghost contact position (where the tip must rest to latch)
+      const targetDeflection = (strip.targetTemp - CONFIG.ambientTemp) * CONFIG.stripDeflectionPerDeg;
+      const targetX = x0 + targetDeflection;
+      const targetY = yEnd;
+
+      // Ghost contact ring
+      ctx.save();
+      ctx.beginPath();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = strip.latched
+        ? "rgba(130, 224, 150, 0.9)"
+        : "rgba(230, 199, 134, 0.55)";
+      ctx.lineWidth = 2;
+      ctx.arc(targetX, targetY, 10, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Target temperature label below ghost contact
+      ctx.fillStyle = strip.latched
+        ? "#82e096"
+        : "rgba(230, 199, 134, 0.7)";
+      ctx.font = "11px Georgia, serif";
+      ctx.textAlign = "center";
+      ctx.fillText(strip.latched ? "LOCKED" : `${strip.targetTemp}°C`, targetX, targetY + 24);
+
+      // Hold-progress ring while settling within tolerance with heater off
+      if (!strip.latched && strip.holdTimer > 0) {
+        const progress = Math.min(1, strip.holdTimer / CONFIG.latchHoldTime);
+        ctx.beginPath();
+        ctx.strokeStyle = "#82e096";
+        ctx.lineWidth = 3;
+        ctx.arc(targetX, targetY, 14, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
+        ctx.stroke();
+      }
+      ctx.restore();
 
       // Quadratic Bezier control point (cantilever bends smoothly from anchor)
       const cx = x0 + deflection * 0.25;
@@ -505,4 +557,5 @@
     requestAnimationFrame(loop);
   </script>
 </body>
+
 </html>
