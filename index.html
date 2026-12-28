@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cuckoo Bimetallic</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #1a120b;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: Georgia, "Times New Roman", serif;
+    }
+
+    #gameCanvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      max-width: 960px;
+      max-height: 540px;
+      aspect-ratio: 16 / 9;
+      background: #2b1d12;
+      border: 3px solid #8c6a38;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.7);
+      image-rendering: auto;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="gameCanvas" width="960" height="540"></canvas>
+
+  <script>
+    const LOGICAL_WIDTH = 960;
+    const LOGICAL_HEIGHT = 540;
+    const MAX_DT = 0.05;
+
+    const canvas = document.getElementById("gameCanvas");
+    const ctx = canvas.getContext("2d");
+
+    // Game state container
+    const state = {
+      time: 0,
+      pendulumAngle: 0,
+      pendulumSpeed: 2.2
+    };
+
+    // Scale canvas CSS size to fit the window while keeping 16:9 aspect ratio
+    function resizeCanvas() {
+      const windowRatio = window.innerWidth / window.innerHeight;
+      const gameRatio = LOGICAL_WIDTH / LOGICAL_HEIGHT;
+
+      if (windowRatio > gameRatio) {
+        canvas.style.height = "96vh";
+        canvas.style.width = "auto";
+        canvas.style.maxHeight = "96vh";
+        canvas.style.maxWidth = "none";
+      } else {
+        canvas.style.width = "96vw";
+        canvas.style.height = "auto";
+        canvas.style.maxWidth = "96vw";
+        canvas.style.maxHeight = "none";
+      }
+    }
+
+    window.addEventListener("resize", resizeCanvas);
+    resizeCanvas();
+
+    /**
+     * Advance game simulation by dt seconds (capped at MAX_DT).
+     */
+    function update(dt) {
+      state.time += dt;
+      state.pendulumAngle = Math.sin(state.time * state.pendulumSpeed) * 0.45;
+    }
+
+    /**
+     * Render the current frame onto the 960x540 canvas.
+     */
+    function draw() {
+      // Attic background gradient
+      const bg = ctx.createRadialGradient(
+        LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.25, 40,
+        LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5, LOGICAL_WIDTH * 0.7
+      );
+      bg.addColorStop(0, "#46301d");
+      bg.addColorStop(0.65, "#2b1d12");
+      bg.addColorStop(1, "#180f08");
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+      // Subtle carved attic beams
+      ctx.fillStyle = "#1f140c";
+      ctx.fillRect(0, 0, 56, LOGICAL_HEIGHT);
+      ctx.fillRect(LOGICAL_WIDTH - 56, 0, 56, LOGICAL_HEIGHT);
+      ctx.fillRect(0, 0, LOGICAL_WIDTH, 34);
+
+      // Placeholder title & rig indicator
+      ctx.fillStyle = "#e6c786";
+      ctx.font = "bold 28px Georgia, serif";
+      ctx.textAlign = "center";
+      ctx.fillText("Cuckoo Bimetallic", LOGICAL_WIDTH / 2, 82);
+
+      // Simple swinging pendulum preview to verify the loop
+      const pivotX = LOGICAL_WIDTH / 2;
+      const pivotY = 120;
+      const rodLength = 260;
+      const bobX = pivotX + Math.sin(state.pendulumAngle) * rodLength;
+      const bobY = pivotY + Math.cos(state.pendulumAngle) * rodLength;
+
+      ctx.strokeStyle = "#c89d54";
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(pivotX, pivotY);
+      ctx.lineTo(bobX, bobY);
+      ctx.stroke();
+
+      ctx.fillStyle = "#d9a84e";
+      ctx.beginPath();
+      ctx.arc(bobX, bobY, 22, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#6e4e1f";
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      // Pivot cap
+      ctx.fillStyle = "#8c6a38";
+      ctx.beginPath();
+      ctx.arc(pivotX, pivotY, 8, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Loop status text
+      ctx.fillStyle = "rgba(230, 199, 134, 0.7)";
+      ctx.font = "14px Georgia, serif";
+      ctx.fillText(
+        `960×540 • t = ${state.time.toFixed(1)}s`,
+        LOGICAL_WIDTH / 2,
+        LOGICAL_HEIGHT - 24
+      );
+    }
+
+    // Main requestAnimationFrame loop with delta time capped at 0.05s
+    let lastTimestamp = null;
+
+    function loop(timestamp) {
+      if (lastTimestamp === null) {
+        lastTimestamp = timestamp;
+      }
+
+      const rawDt = (timestamp - lastTimestamp) / 1000;
+      lastTimestamp = timestamp;
+      const dt = Math.min(Math.max(rawDt, 0), MAX_DT);
+
+      update(dt);
+      draw();
+
+      requestAnimationFrame(loop);
+    }
+
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
