@@ -82,8 +82,12 @@
       carriage: {
         x: LOGICAL_WIDTH / 2,
         y: CONFIG.railY,
+        vx: 0,
         heating: false,
-        venting: false
+        venting: false,
+        lampAngle: 0,
+        lampVel: 0,
+        lampLength: 74
       },
       strips: createStrips(),
       latches: [],
@@ -118,6 +122,9 @@
       state.pendulumAngle = 0;
       state.carriage.x = LOGICAL_WIDTH / 2;
       state.carriage.y = CONFIG.railY;
+      state.carriage.vx = 0;
+      state.carriage.lampAngle = 0;
+      state.carriage.lampVel = 0;
       state.carriage.heating = false;
       state.carriage.venting = false;
       state.strips = createStrips();
@@ -203,6 +210,14 @@
     window.addEventListener("resize", resizeCanvas);
     resizeCanvas();
 
+    function getLampFlamePosition() {
+      const anchorX = state.carriage.x;
+      const anchorY = state.carriage.y + 12;
+      const bobX = anchorX + Math.sin(state.carriage.lampAngle) * state.carriage.lampLength;
+      const bobY = anchorY + Math.cos(state.carriage.lampAngle) * state.carriage.lampLength;
+      return { anchorX, anchorY, x: bobX, y: bobY + 14 };
+    }
+
     /**
      * Advance game simulation by dt seconds (capped at MAX_DT).
      */
@@ -217,6 +232,11 @@
       if (state.status !== "playing") {
         state.carriage.heating = false;
         state.carriage.venting = false;
+        state.carriage.vx = 0;
+        // Gently damp lamp on non-playing screens
+        const accel = -18 * Math.sin(state.carriage.lampAngle) - 3.5 * state.carriage.lampVel;
+        state.carriage.lampVel += accel * dt;
+        state.carriage.lampAngle += state.carriage.lampVel * dt;
         return;
       }
 
@@ -225,17 +245,37 @@
       const moveRight = input.keys.has("KeyD") || input.keys.has("ArrowRight");
       const dir = (moveRight ? 1 : 0) - (moveLeft ? 1 : 0);
 
+      const prevX = state.carriage.x;
       state.carriage.x += dir * CONFIG.carriageSpeed * dt;
       state.carriage.x = Math.max(CONFIG.railMinX, Math.min(CONFIG.railMaxX, state.carriage.x));
+
+      const newVx = dt > 0 ? (state.carriage.x - prevX) / dt : 0;
+      const carriageAccel = dt > 0 ? (newVx - state.carriage.vx) / dt : 0;
+      state.carriage.vx = newVx;
+
+      // Pendulum burner swings more when the carriage moves and damps when it stops
+      const gravityRestore = -22 * Math.sin(state.carriage.lampAngle);
+      const damping = -2.4 * state.carriage.lampVel;
+      const driveFromMotion = -0.012 * carriageAccel - 0.0025 * newVx * Math.cos(state.carriage.lampAngle);
+      state.carriage.lampVel += (gravityRestore + damping + driveFromMotion) * dt;
+      state.carriage.lampAngle += state.carriage.lampVel * dt;
+      state.carriage.lampAngle = Math.max(-0.85, Math.min(0.85, state.carriage.lampAngle));
 
       // Heat with mouse hold or Space; vent with V
       state.carriage.heating = input.mouseDown || input.keys.has("Space");
       state.carriage.venting = input.keys.has("KeyV");
 
-      // Update bimetallic strip temperatures
+      const flame = getLampFlamePosition();
+
+      // Heat a strip only while heating is held and the lamp flame overlaps it;
+      // cool all other unlatched strips toward ambient.
       for (const strip of state.strips) {
-        const underCarriage = Math.abs(state.carriage.x - strip.x) < 48;
-        if (state.carriage.heating && underCarriage) {
+        if (strip.latched) continue;
+
+        const overlapsX = Math.abs(flame.x - strip.x) < 42;
+        const overlapsY = flame.y >= strip.y - 50 && flame.y <= strip.y + strip.length;
+
+        if (state.carriage.heating && overlapsX && overlapsY) {
           strip.temp += CONFIG.heatRate * dt;
         } else {
           strip.temp -= CONFIG.coolRate * dt;
@@ -339,15 +379,6 @@
       // Carriage body on the top rail
       const cx = state.carriage.x;
       const cy = state.carriage.y;
-      if (state.carriage.heating) {
-        const glow = ctx.createRadialGradient(cx, cy + 28, 4, cx, cy + 28, 42);
-        glow.addColorStop(0, "rgba(255, 168, 56, 0.85)");
-        glow.addColorStop(1, "rgba(255, 120, 20, 0)");
-        ctx.fillStyle = glow;
-        ctx.beginPath();
-        ctx.arc(cx, cy + 28, 42, 0, Math.PI * 2);
-        ctx.fill();
-      }
       if (state.carriage.venting) {
         ctx.fillStyle = "rgba(200, 230, 240, 0.45)";
         ctx.beginPath();
@@ -360,6 +391,49 @@
       ctx.lineWidth = 2;
       ctx.fillRect(cx - 22, cy - 12, 44, 24);
       ctx.strokeRect(cx - 22, cy - 12, 44, 24);
+
+      // Hanging pendulum burner lamp below the carriage
+      const flame = getLampFlamePosition();
+      const lampBobX = flame.x;
+      const lampBobY = flame.y - 14;
+
+      ctx.strokeStyle = "#b58b47";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(flame.anchorX, flame.anchorY);
+      ctx.lineTo(lampBobX, lampBobY);
+      ctx.stroke();
+
+      // Flame glow when heating
+      if (state.carriage.heating) {
+        const glow = ctx.createRadialGradient(flame.x, flame.y, 4, flame.x, flame.y, 48);
+        glow.addColorStop(0, "rgba(255, 210, 90, 0.95)");
+        glow.addColorStop(0.45, "rgba(255, 130, 30, 0.55)");
+        glow.addColorStop(1, "rgba(255, 90, 10, 0)");
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(flame.x, flame.y, 48, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Flame teardrop
+        ctx.fillStyle = "#ffae34";
+        ctx.beginPath();
+        ctx.ellipse(flame.x, flame.y + 2, 7, 13, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#fff1a8";
+        ctx.beginPath();
+        ctx.ellipse(flame.x, flame.y + 4, 3.5, 7, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Brass lamp body
+      ctx.fillStyle = "#c89d54";
+      ctx.strokeStyle = "#5c3b20";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(lampBobX, lampBobY, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
 
       // Placeholder title & rig indicator
       ctx.fillStyle = "#e6c786";
