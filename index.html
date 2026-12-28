@@ -47,11 +47,36 @@
     const canvas = document.getElementById("gameCanvas");
     const ctx = canvas.getContext("2d");
 
+    // Single configuration object for all core game constants
+    const CONFIG = {
+      ambientTemp: 20,          // °C
+      heatRate: 25,             // °C/s while heating
+      coolRate: 4,              // °C/s while cooling
+      latchTolerance: 4,        // ±°C around target temperature
+      latchHoldTime: 0.6,       // seconds required to trip a latch
+      pressureHeatRate: 18,     // pressure units/s while heating
+      pressureIdleRate: -4,     // pressure units/s while idle
+      pressureVentRate: -30,    // pressure units/s while venting
+      pressureRedline: 100      // lose threshold
+    };
+
     // Game state container
     const state = {
       time: 0,
       pendulumAngle: 0,
-      pendulumSpeed: 2.2
+      pendulumSpeed: 2.2,
+      carriage: {
+        x: LOGICAL_WIDTH / 2,
+        y: 360,
+        heating: false,
+        venting: false
+      },
+      strips: [],
+      latches: [],
+      pressure: 0,
+      weights: [],
+      level: 1,
+      status: "title" // "title" | "playing" | "won" | "lost"
     };
 
     // Scale canvas CSS size to fit the window while keeping 16:9 aspect ratio
