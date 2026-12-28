@@ -57,8 +57,22 @@
       pressureHeatRate: 18,     // pressure units/s while heating
       pressureIdleRate: -4,     // pressure units/s while idle
       pressureVentRate: -30,    // pressure units/s while venting
-      pressureRedline: 100      // lose threshold
+      pressureRedline: 100,     // lose threshold
+      railY: 112,               // top rail Y position
+      railMinX: 110,            // leftmost carriage X
+      railMaxX: 850,            // rightmost carriage X
+      carriageSpeed: 320,       // px/s
+      stripDeflectionPerDeg: 1.15, // px tip deflection per °C above ambient
+      stripMaxTemp: 110         // °C clamp
     };
+
+    function createStrips() {
+      return [
+        { id: 1, x: 240, y: 230, length: 130, temp: CONFIG.ambientTemp, targetTemp: 62 },
+        { id: 2, x: 480, y: 230, length: 130, temp: CONFIG.ambientTemp, targetTemp: 74 },
+        { id: 3, x: 720, y: 230, length: 130, temp: CONFIG.ambientTemp, targetTemp: 68 }
+      ];
+    }
 
     // Game state container
     const state = {
@@ -67,17 +81,106 @@
       pendulumSpeed: 2.2,
       carriage: {
         x: LOGICAL_WIDTH / 2,
-        y: 360,
+        y: CONFIG.railY,
         heating: false,
         venting: false
       },
-      strips: [],
+      strips: createStrips(),
       latches: [],
       pressure: 0,
       weights: [],
       level: 1,
-      status: "title" // "title" | "playing" | "won" | "lost"
+      status: "title", // "title" | "playing" | "won" | "lost"
+      chimeFlash: 0
     };
+
+    // Input state
+    const input = {
+      keys: new Set(),
+      mouseDown: false
+    };
+
+    function clearInputs() {
+      input.keys.clear();
+      input.mouseDown = false;
+      state.carriage.heating = false;
+      state.carriage.venting = false;
+    }
+
+    function startGame() {
+      if (state.status === "title") {
+        state.status = "playing";
+      }
+    }
+
+    function restartGame() {
+      state.time = 0;
+      state.pendulumAngle = 0;
+      state.carriage.x = LOGICAL_WIDTH / 2;
+      state.carriage.y = CONFIG.railY;
+      state.carriage.heating = false;
+      state.carriage.venting = false;
+      state.strips = createStrips();
+      state.pressure = 0;
+      state.chimeFlash = 0;
+      state.level = 1;
+      state.status = "playing";
+      clearInputs();
+    }
+
+    function triggerChime() {
+      if (state.status !== "playing") return;
+      state.chimeFlash = 0.25;
+    }
+
+    window.addEventListener("keydown", (e) => {
+      const code = e.code;
+
+      if (
+        code === "ArrowLeft" ||
+        code === "ArrowRight" ||
+        code === "Space"
+      ) {
+        e.preventDefault();
+      }
+
+      if (code === "Enter" && !e.repeat) {
+        startGame();
+        return;
+      }
+
+      if (code === "KeyR" && !e.repeat) {
+        restartGame();
+        return;
+      }
+
+      if (code === "KeyQ" && !e.repeat) {
+        triggerChime();
+      }
+
+      input.keys.add(code);
+    });
+
+    window.addEventListener("keyup", (e) => {
+      input.keys.delete(e.code);
+    });
+
+    canvas.addEventListener("pointerdown", (e) => {
+      if (e.button === 0) {
+        input.mouseDown = true;
+      }
+    });
+
+    window.addEventListener("pointerup", () => {
+      input.mouseDown = false;
+    });
+
+    window.addEventListener("pointercancel", () => {
+      input.mouseDown = false;
+    });
+
+    // Clear all held keys and pointer state when the window loses focus
+    window.addEventListener("blur", clearInputs);
 
     // Scale canvas CSS size to fit the window while keeping 16:9 aspect ratio
     function resizeCanvas() {
@@ -106,6 +209,95 @@
     function update(dt) {
       state.time += dt;
       state.pendulumAngle = Math.sin(state.time * state.pendulumSpeed) * 0.45;
+
+      if (state.chimeFlash > 0) {
+        state.chimeFlash = Math.max(0, state.chimeFlash - dt);
+      }
+
+      if (state.status !== "playing") {
+        state.carriage.heating = false;
+        state.carriage.venting = false;
+        return;
+      }
+
+      // Move carriage along top rail with A/D or ArrowLeft/ArrowRight
+      const moveLeft = input.keys.has("KeyA") || input.keys.has("ArrowLeft");
+      const moveRight = input.keys.has("KeyD") || input.keys.has("ArrowRight");
+      const dir = (moveRight ? 1 : 0) - (moveLeft ? 1 : 0);
+
+      state.carriage.x += dir * CONFIG.carriageSpeed * dt;
+      state.carriage.x = Math.max(CONFIG.railMinX, Math.min(CONFIG.railMaxX, state.carriage.x));
+
+      // Heat with mouse hold or Space; vent with V
+      state.carriage.heating = input.mouseDown || input.keys.has("Space");
+      state.carriage.venting = input.keys.has("KeyV");
+
+      // Update bimetallic strip temperatures
+      for (const strip of state.strips) {
+        const underCarriage = Math.abs(state.carriage.x - strip.x) < 48;
+        if (state.carriage.heating && underCarriage) {
+          strip.temp += CONFIG.heatRate * dt;
+        } else {
+          strip.temp -= CONFIG.coolRate * dt;
+        }
+        strip.temp = Math.max(CONFIG.ambientTemp, Math.min(CONFIG.stripMaxTemp, strip.temp));
+      }
+    }
+
+    /**
+     * Draw a bimetallic strip as a two-colour curved cantilever whose tip
+     * deflection is proportional to (temperature - 20°C).
+     */
+    function drawBimetallicStrip(strip) {
+      const deltaT = strip.temp - CONFIG.ambientTemp; // °C above 20°C
+      const deflection = deltaT * CONFIG.stripDeflectionPerDeg;
+
+      // Anchor mount
+      const x0 = strip.x;
+      const y0 = strip.y;
+      const yEnd = y0 + strip.length;
+      const xEnd = x0 + deflection;
+
+      // Quadratic Bezier control point (cantilever bends smoothly from anchor)
+      const cx = x0 + deflection * 0.25;
+      const cy = y0 + strip.length * 0.55;
+
+      // Brass layer (left/outer, expands more when heated)
+      ctx.save();
+      ctx.lineCap = "butt";
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = "#d9a84e";
+      ctx.beginPath();
+      ctx.moveTo(x0 - 3, y0);
+      ctx.quadraticCurveTo(cx - 3, cy, xEnd - 3, yEnd - deflection * 0.08);
+      ctx.stroke();
+
+      // Steel layer (right/inner, expands less when heated)
+      ctx.strokeStyle = "#8ea0ad";
+      ctx.beginPath();
+      ctx.moveTo(x0 + 3, y0);
+      ctx.quadraticCurveTo(cx + 3, cy, xEnd + 3, yEnd + deflection * 0.08);
+      ctx.stroke();
+
+      // Tip rivet
+      ctx.fillStyle = "#e6c786";
+      ctx.beginPath();
+      ctx.arc(xEnd, yEnd, 4, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Wooden anchor bracket
+      ctx.fillStyle = "#5c3b20";
+      ctx.strokeStyle = "#c89d54";
+      ctx.lineWidth = 2;
+      ctx.fillRect(x0 - 16, y0 - 8, 32, 14);
+      ctx.strokeRect(x0 - 16, y0 - 8, 32, 14);
+
+      // Temperature readout
+      ctx.fillStyle = deltaT > 5 ? "#ffb85c" : "rgba(230, 199, 134, 0.75)";
+      ctx.font = "12px Georgia, serif";
+      ctx.textAlign = "center";
+      ctx.fillText(`${Math.round(strip.temp)}°C`, x0, y0 - 16);
+      ctx.restore();
     }
 
     /**
@@ -129,16 +321,56 @@
       ctx.fillRect(LOGICAL_WIDTH - 56, 0, 56, LOGICAL_HEIGHT);
       ctx.fillRect(0, 0, LOGICAL_WIDTH, 34);
 
+      // Top rail for the heat carriage
+      ctx.strokeStyle = "#8c6a38";
+      ctx.lineWidth = 8;
+      ctx.beginPath();
+      ctx.moveTo(CONFIG.railMinX - 24, CONFIG.railY);
+      ctx.lineTo(CONFIG.railMaxX + 24, CONFIG.railY);
+      ctx.stroke();
+
+      ctx.strokeStyle = "#c89d54";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(CONFIG.railMinX - 24, CONFIG.railY - 2);
+      ctx.lineTo(CONFIG.railMaxX + 24, CONFIG.railY - 2);
+      ctx.stroke();
+
+      // Carriage body on the top rail
+      const cx = state.carriage.x;
+      const cy = state.carriage.y;
+      if (state.carriage.heating) {
+        const glow = ctx.createRadialGradient(cx, cy + 28, 4, cx, cy + 28, 42);
+        glow.addColorStop(0, "rgba(255, 168, 56, 0.85)");
+        glow.addColorStop(1, "rgba(255, 120, 20, 0)");
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(cx, cy + 28, 42, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (state.carriage.venting) {
+        ctx.fillStyle = "rgba(200, 230, 240, 0.45)";
+        ctx.beginPath();
+        ctx.arc(cx, cy - 18, 16, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = state.carriage.heating ? "#c96a2a" : "#6e4e1f";
+      ctx.strokeStyle = "#e6c786";
+      ctx.lineWidth = 2;
+      ctx.fillRect(cx - 22, cy - 12, 44, 24);
+      ctx.strokeRect(cx - 22, cy - 12, 44, 24);
+
       // Placeholder title & rig indicator
       ctx.fillStyle = "#e6c786";
       ctx.font = "bold 28px Georgia, serif";
       ctx.textAlign = "center";
-      ctx.fillText("Cuckoo Bimetallic", LOGICAL_WIDTH / 2, 82);
+      ctx.fillText("Cuckoo Bimetallic", LOGICAL_WIDTH / 2, 74);
 
       // Simple swinging pendulum preview to verify the loop
       const pivotX = LOGICAL_WIDTH / 2;
-      const pivotY = 120;
-      const rodLength = 260;
+      const pivotY = 140;
+      const rodLength = 250;
       const bobX = pivotX + Math.sin(state.pendulumAngle) * rodLength;
       const bobY = pivotY + Math.cos(state.pendulumAngle) * rodLength;
 
@@ -149,7 +381,7 @@
       ctx.lineTo(bobX, bobY);
       ctx.stroke();
 
-      ctx.fillStyle = "#d9a84e";
+      ctx.fillStyle = state.chimeFlash > 0 ? "#fff1b8" : "#d9a84e";
       ctx.beginPath();
       ctx.arc(bobX, bobY, 22, 0, Math.PI * 2);
       ctx.fill();
@@ -163,14 +395,19 @@
       ctx.arc(pivotX, pivotY, 8, 0, Math.PI * 2);
       ctx.fill();
 
-      // Loop status text
-      ctx.fillStyle = "rgba(230, 199, 134, 0.7)";
+      // Bimetallic strips
+      for (const strip of state.strips) {
+        drawBimetallicStrip(strip);
+      }
+
+      // Loop & input status text
+      ctx.fillStyle = "rgba(230, 199, 134, 0.85)";
       ctx.font = "14px Georgia, serif";
-      ctx.fillText(
-        `960×540 • t = ${state.time.toFixed(1)}s`,
-        LOGICAL_WIDTH / 2,
-        LOGICAL_HEIGHT - 24
-      );
+      const statusText =
+        state.status === "title"
+          ? "Press Enter to start • A/D or Arrows: Move • Space/Mouse: Heat • V: Vent • Q: Chime • R: Restart"
+          : `Status: ${state.status} • x=${Math.round(cx)} • Heat:${state.carriage.heating ? "ON" : "off"} • Vent:${state.carriage.venting ? "ON" : "off"} • t=${state.time.toFixed(1)}s`;
+      ctx.fillText(statusText, LOGICAL_WIDTH / 2, LOGICAL_HEIGHT - 24);
     }
 
     // Main requestAnimationFrame loop with delta time capped at 0.05s
